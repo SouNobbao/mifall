@@ -59,7 +59,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Check out server data
+      - name: Check out server data and images
         uses: actions/checkout@v4
         with:
           repository: SouNobbao/congenial-spoon
@@ -143,6 +143,19 @@ jobs:
       - name: Pack DLLs
         run: upx --best --lzma "$env:RUNNER_TEMP/patches-build/patches.dll" "$env:RUNNER_TEMP/patches-build/server.dll"
 
+      - name: Package server images
+        run: |
+          $source = ".ci-server-data/images"
+          if (!(Test-Path $source -PathType Container)) {
+            throw "The server data repository has no images directory."
+          }
+          if (!(Get-ChildItem $source -Recurse -File | Select-Object -First 1)) {
+            throw "The server data repository images directory is empty."
+          }
+          $destination = Join-Path $env:RUNNER_TEMP "patches-build/data/blobs/images"
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Get-ChildItem $source -Force | Copy-Item -Destination $destination -Recurse -Force
+
       - name: Upload DLLs
         uses: actions/upload-artifact@v4
         with:
@@ -150,6 +163,13 @@ jobs:
           path: |
             ${{ runner.temp }}/patches-build/patches.dll
             ${{ runner.temp }}/patches-build/server.dll
+          if-no-files-found: error
+
+      - name: Upload images
+        uses: actions/upload-artifact@v4
+        with:
+          name: images
+          path: ${{ runner.temp }}/patches-build/data
           if-no-files-found: error
 
   release:
@@ -170,9 +190,19 @@ jobs:
           name: windows-x64
           path: release
 
-      - name: Package release
+      - name: Download images
+        uses: actions/download-artifact@v4
+        with:
+          name: images
+          path: image-release/data
+
+      - name: Package DLLs
         shell: pwsh
         run: Compress-Archive -Path release/*.dll -DestinationPath windows-x64.zip
+
+      - name: Package images
+        shell: pwsh
+        run: Compress-Archive -Path image-release/data -DestinationPath images.zip
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
@@ -184,5 +214,7 @@ jobs:
           body: |
             Server data: SouNobbao/congenial-spoon@${{ needs.check-data.outputs.sha }}
             <!-- server-data-sha: ${{ needs.check-data.outputs.sha }} -->
-          files: windows-x64.zip
+          files: |
+            windows-x64.zip
+            images.zip
           fail_on_unmatched_files: true
