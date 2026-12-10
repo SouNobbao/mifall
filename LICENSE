@@ -660,3 +660,24 @@ if any, to sign a "copyright disclaimer" for the program, if necessary.
 For more information on this, and how to apply and follow the GNU AGPL, see
 <https://www.gnu.org/licenses/>.
 
+
+## Additional Commercial Use Restriction
+
+The GNU Affero General Public License v3.0 above is modified by this additional term.
+
+Copyright (c) 2026 SouNobbao
+
+Notwithstanding the permissions granted in the GNU Affero General Public License v3.0, commercial use is prohibited without a separate written license from SouNobbao.
+
+For purposes of this additional restriction, "commercial use" includes use in or for:
+
+1. any for-profit business or organization;
+2. provision of a paid service, including paid hosting or Software-as-a-Service;
+3. a service or process whose revenue, sponsorship, subscription, advertising, or similar consideration is materially connected to this software; or
+4. use by an individual or organization to support paid, revenue-generating, or internally profit-generating operations.
+
+Personal, educational, research, charitable, and other non-commercial use remains permitted subject to all obligations of the GNU Affero General Public License v3.0, including source availability and license notices for network use.
+
+To obtain commercial-use permission, contact the copyright holder.
+
+This additional restriction does not replace the AGPL-3.0 obligations. In the event of a conflict, this additional restriction controls for the scope described above.
