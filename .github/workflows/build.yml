@@ -1,0 +1,188 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  check-data:
+    name: Check server data updates
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.data.outputs.sha }}
+      build: ${{ steps.data.outputs.build }}
+    steps:
+      - name: Compare upstream data with latest release
+        id: data
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: commit } = await github.rest.repos.getCommit({
+              owner: "SouNobbao",
+              repo: "congenial-spoon",
+              ref: "main"
+            });
+            core.setOutput("sha", commit.sha);
+            let shouldBuild = true;
+            if (context.eventName === "schedule") {
+              try {
+                const { data: release } = await github.rest.repos.getLatestRelease({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo
+                });
+                shouldBuild = !(release.body || "").includes(
+                  `<!-- server-data-sha: ${commit.sha} -->`
+                );
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }
+            core.setOutput("build", String(shouldBuild));
+            core.info(shouldBuild ? "Build required." : "Server data is unchanged.");
+
+  build:
+    name: Windows x64
+    needs: check-data
+    if: needs.check-data.outputs.build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Check out server data
+        uses: actions/checkout@v4
+        with:
+          repository: SouNobbao/congenial-spoon
+          ref: ${{ needs.check-data.outputs.sha }}
+          path: .ci-server-data
+          persist-credentials: false
+
+      - name: Copy server data
+        run: |
+          $files = @(Get-ChildItem .ci-server-data -Filter *.json -File)
+          if ($files.Count -eq 0) { throw "No JSON files found in the server data repository." }
+          New-Item -ItemType Directory -Force -Path server/data | Out-Null
+          $files | Copy-Item -Destination server/data -Force
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Install LLVM-MinGW and UPX
+        run: |
+          $llvmVersion = "20250319"
+          $llvmName = "llvm-mingw-$llvmVersion-ucrt-x86_64"
+          $llvmArchive = Join-Path $env:RUNNER_TEMP "llvm-mingw.zip"
+          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/$llvmVersion/$llvmName.zip" -OutFile $llvmArchive
+          Expand-Archive $llvmArchive -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\$llvmName\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+          $upxVersion = "5.1.1"
+          $upxName = "upx-$upxVersion-win64"
+          $upxArchive = Join-Path $env:RUNNER_TEMP "upx.zip"
+          Invoke-WebRequest "https://github.com/upx/upx/releases/download/v$upxVersion/$upxName.zip" -OutFile $upxArchive
+          Expand-Archive $upxArchive -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\$upxName" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Build patches DLL
+        run: |
+          $buildDir = Join-Path $env:RUNNER_TEMP "patches-build"
+          New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+          $cSources = @(
+            "external/minhook/src/buffer.c"
+            "external/minhook/src/hook.c"
+            "external/minhook/src/trampoline.c"
+            "external/minhook/src/hde/hde32.c"
+            "external/minhook/src/hde/hde64.c"
+          )
+          $objects = foreach ($source in $cSources) {
+            $object = Join-Path $buildDir ([IO.Path]::GetFileNameWithoutExtension($source) + ".o")
+            clang -c $source -o $object -Oz -flto -DNDEBUG -Iexternal/minhook/include
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $object
+          }
+          $cppSources = @(
+            "patches/dllmain.cpp"
+            "patches/appticket.cpp"
+            "patches/bloggedon.cpp"
+            "patches/dlc.cpp"
+            "patches/network.cpp"
+            "patches/logger.cpp"
+          )
+          clang++ -shared @cppSources @objects -o "$buildDir/patches.dll" `
+            -Iexternal/minhook/include -DNDEBUG -Oz -municode -Wno-deprecated `
+            -ffunction-sections -fdata-sections -flto -fvisibility=hidden `
+            -fno-unwind-tables -fno-asynchronous-unwind-tables `
+            -static -fuse-ld=lld `
+            "-Wl,--gc-sections,--icf=all,--strip-all,--build-id=none,--exclude-all-symbols" `
+            -lwinhttp -lws2_32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build server DLL
+        working-directory: server
+        env:
+          CGO_ENABLED: "1"
+          GOOS: windows
+          GOARCH: amd64
+          CC: clang
+          CXX: clang++
+        run: go build -buildmode=c-shared -trimpath -ldflags="-s -w" -o "$env:RUNNER_TEMP/patches-build/server.dll" .
+
+      - name: Pack DLLs
+        run: upx --best --lzma "$env:RUNNER_TEMP/patches-build/patches.dll" "$env:RUNNER_TEMP/patches-build/server.dll"
+
+      - name: Upload DLLs
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            ${{ runner.temp }}/patches-build/patches.dll
+            ${{ runner.temp }}/patches-build/server.dll
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [check-data, build]
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'push' &&
+      (github.ref_type == 'tag' ||
+       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download DLLs
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: release
+
+      - name: Package release
+        shell: pwsh
+        run: Compress-Archive -Path release/*.dll -DestinationPath windows-x64.zip
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Build {0}', github.run_number) }}
+          generate_release_notes: true
+          body: |
+            Server data: SouNobbao/congenial-spoon@${{ needs.check-data.outputs.sha }}
+            <!-- server-data-sha: ${{ needs.check-data.outputs.sha }} -->
+          files: windows-x64.zip
+          fail_on_unmatched_files: true
