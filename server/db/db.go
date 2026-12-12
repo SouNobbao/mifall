@@ -64,7 +64,7 @@ func initDBAt(dbPath string) error {
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		xp INTEGER NOT NULL DEFAULT 0,
 		level INTEGER NOT NULL DEFAULT 1,
-		intel INTEGER NOT NULL DEFAULT 1000,
+		intel INTEGER NOT NULL DEFAULT 0,
 		active_session_id TEXT,
 		active_mission_id TEXT,
 		custom_profile_data TEXT,
@@ -208,7 +208,7 @@ func GetOrCreateUser(steamID string) string {
 
 		_, err := DB.Exec(`
 			INSERT INTO Users (steam_id, uuid, xp, level, intel, schema_version)
-			VALUES (?, ?, 0, 1, 1000, 1)
+			VALUES (?, ?, 0, 1, 0, 1)
 		`, steamID, userUUID)
 		if err != nil {
 			log.Printf("[Server DB] Error creating user %s: %v", steamID, err)

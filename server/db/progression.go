@@ -3,6 +3,7 @@ package db
 import (
 	"encoding/json"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -24,7 +25,7 @@ var defaultXpThresholds = []int{
 // XpThresholds is the same list GetMenuContent sends as PlayerLevels, so the
 // level the server reports always agrees with the client's XP bar.
 func XpThresholds() []int {
-	if t := MenuCatalog().PlayerLevels.XpThresholds; len(t) > 0 {
+	if t := MenuCatalogV2().PlayerLevels.XpThresholds; len(t) > 0 {
 		return t
 	}
 	return defaultXpThresholds
@@ -75,6 +76,7 @@ func ApplySessionRewards(userUUID string, xpGain, intelGain int, missionID strin
 		log.Printf("[Server DB] Error applying session rewards for %s: %v", userUUID, err)
 	}
 
+	missionProgressions = []structs.MissionProgression{} // sent as [], never null
 	if missionID != "" {
 		missionProgressions, autoCompletedTiers = completeMission(userUUID, missionID)
 	}
@@ -174,9 +176,9 @@ var (
 func escalationGroups() map[string][]string {
 	escGroupsOnce.Do(func() {
 		escGroupsData = map[string][]string{}
-		for _, m := range MenuCatalog().Missions {
-			if tiers := m.Tiers(); len(tiers) > 0 {
-				escGroupsData[m.Id] = tiers
+		for _, m := range MenuCatalogV2().Missions {
+			if tiers := m.Mission.Tiers(); len(tiers) > 0 {
+				escGroupsData[m.Mission.Id] = tiers
 			}
 		}
 	})
@@ -222,29 +224,38 @@ func IsMissionCompleted(userUUID, missionID string) bool {
 	return err == nil && completed != 0
 }
 
+// completeMission returns the rows it changed. Like IOI, a replay of a finished
+// mission changes nothing and keeps the original completion date.
 func completeMission(userUUID, missionID string) (changed []structs.MissionProgression, autoCompleted []string) {
 	now := time.Now().UTC().Format(completionTimeLayout)
 	changedIDs := []string{}
 
-	markTier := func(mid string) {
+	markTier := func(mid string) bool {
+		if IsMissionCompleted(userUUID, mid) {
+			return false
+		}
 		ensureMissionRow(userUUID, mid)
 		DB.Exec(
 			"UPDATE user_mission_progressions SET completed = 1, completion_time = ? WHERE uuid = ? AND mission_id = ?",
 			now, userUUID, mid,
 		)
 		changedIDs = appendUnique(changedIDs, mid)
+		return true
 	}
 
 	markTier(missionID)
 
-	if groupID, children, index, ok := escalationContext(missionID); ok {
-		for i := 0; i < index; i++ {
-			if !IsMissionCompleted(userUUID, children[i]) {
-				markTier(children[i])
-				autoCompleted = append(autoCompleted, children[i])
-			}
+	groupID, children, index, isTier := escalationContext(missionID)
+	for i := 0; i < index; i++ {
+		if markTier(children[i]) {
+			autoCompleted = append(autoCompleted, children[i])
 		}
+	}
+	if len(changedIDs) == 0 {
+		return []structs.MissionProgression{}, nil
+	}
 
+	if isTier {
 		nextTier, allDone := firstIncompleteTier(userUUID, children)
 		ensureMissionRow(userUUID, groupID)
 		if allDone {
@@ -326,11 +337,11 @@ type missionUnlock struct {
 }
 
 func escalationContext(missionID string) (groupID string, children []string, index int, ok bool) {
-	for _, m := range MenuCatalog().Missions {
-		ch := m.Tiers()
+	for _, m := range MenuCatalogV2().Missions {
+		ch := m.Mission.Tiers()
 		for i, cid := range ch {
 			if cid == missionID {
-				return m.Id, ch, i, true
+				return m.Mission.Id, ch, i, true
 			}
 		}
 	}
@@ -339,7 +350,7 @@ func escalationContext(missionID string) (groupID string, children []string, ind
 
 func sequentialUnlocks(missionID string) []missionUnlock {
 	var unlocks []missionUnlock
-	for _, list := range MenuCatalog().MissionLists {
+	for _, list := range MenuCatalogV2().MissionLists {
 		if len(list.Missions) < 2 {
 			continue
 		}
@@ -386,18 +397,22 @@ func RecordMissionTime(userUUID, missionID string, gameTime float64, checkpoints
 	}
 }
 
-func EscalationTier(userUUID, missionID string) (current, max int, ok bool) {
-	if _, children, index, found := escalationContext(missionID); found {
-		return index + 1, len(children), true
+func EscalationTier(userUUID, missionID string) (tier, unlocked, max int, ok bool) {
+	_, tiers, index, isTier := escalationContext(missionID)
+	if !isTier {
+		m, _ := MissionByID(missionID)
+		tiers = m.Tiers()
 	}
-	if m, found := MissionByID(missionID); found {
-		tiers := m.Tiers()
-		next, _ := firstIncompleteTier(userUUID, tiers)
-		for i, id := range tiers {
-			if id == next {
-				return i + 1, len(tiers), true
-			}
-		}
+	if len(tiers) == 0 {
+		return 0, 0, 0, false
 	}
-	return 0, 0, false
+	next, _ := firstIncompleteTier(userUUID, tiers)
+	unlocked = slices.Index(tiers, next) + 1
+	if UnlockAll {
+		unlocked = len(tiers)
+	}
+	if isTier {
+		return index + 1, unlocked, len(tiers), true
+	}
+	return unlocked, unlocked, len(tiers), true
 }

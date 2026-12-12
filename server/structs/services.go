@@ -83,6 +83,16 @@ type Mission struct {
 	Ui       MissionUI       `json:"Ui"`
 	Ugc      MissionUGC      `json:"Ugc"`
 	Group    *MissionGroup   `json:"Group"`
+
+	MinimalOnlineVersion *OnlineVersion `json:"MinimalOnlineVersion"`
+}
+
+// OnlineVersion is the lowest game version that may see an entry; null means any.
+type OnlineVersion struct {
+	Major    int `json:"Major"`
+	Minor    int `json:"Minor"`
+	Build    int `json:"Build"`
+	Revision int `json:"Revision"`
 }
 
 // Tiers returns the ordered escalation tiers when this mission is a group.
@@ -212,8 +222,25 @@ type GetMenuContentResponse struct {
 }
 
 type MissionList struct {
-	Name     string   `json:"Name"`
-	Missions []string `json:"Missions"`
+	Name                 string         `json:"Name"`
+	Missions             []string       `json:"Missions"`
+	MinimalOnlineVersion *OnlineVersion `json:"MinimalOnlineVersion"`
+}
+
+// ---- GetMenuContentV2 ----
+
+type GetMenuContentV2Response struct {
+	MissionLists        []MissionList        `json:"MissionLists"`
+	Missions            []MissionV2          `json:"Missions"`
+	MissionProgressions []MissionProgression `json:"MissionProgressions"`
+	PlayerLevels        PlayerLevels         `json:"PlayerLevels"`
+}
+
+type MissionV2 struct {
+	Mission                Mission  `json:"Mission"`
+	PlatformEntitlements   []string `json:"PlatformEntitlements"`
+	IoiAccountEntitlements []string `json:"IoiAccountEntitlements"`
+	EnginePackageNames     []string `json:"EnginePackageNames"`
 }
 
 type PlayerLevels struct {

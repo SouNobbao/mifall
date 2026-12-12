@@ -32,7 +32,7 @@ func HandleProxyFallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for key, values := range r.Header {
-		if strings.EqualFold(key, "Host") {
+		if strings.EqualFold(key, "Host") || strings.EqualFold(key, "Accept-Encoding") {
 			continue
 		}
 		for _, value := range values {

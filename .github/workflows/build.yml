@@ -50,11 +50,11 @@ jobs:
     name: Windows x64
     needs: check-data
     if: needs.check-data.outputs.build == 'true'
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
       run:
-        shell: pwsh
+        shell: bash
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -69,10 +69,13 @@ jobs:
 
       - name: Copy server data
         run: |
-          $files = @(Get-ChildItem .ci-server-data -Filter *.json -File)
-          if ($files.Count -eq 0) { throw "No JSON files found in the server data repository." }
-          New-Item -ItemType Directory -Force -Path server/data | Out-Null
-          $files | Copy-Item -Destination server/data -Force
+          files=(.ci-server-data/*.json)
+          if [[ ! -e "${files[0]}" ]]; then
+            echo "No JSON files found in the server data repository." >&2
+            exit 1
+          fi
+          mkdir -p server/data
+          cp "${files[@]}" server/data/
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -82,38 +85,38 @@ jobs:
 
       - name: Install LLVM-MinGW and UPX
         run: |
-          $llvmVersion = "20250319"
-          $llvmName = "llvm-mingw-$llvmVersion-ucrt-x86_64"
-          $llvmArchive = Join-Path $env:RUNNER_TEMP "llvm-mingw.zip"
-          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/$llvmVersion/$llvmName.zip" -OutFile $llvmArchive
-          Expand-Archive $llvmArchive -DestinationPath $env:RUNNER_TEMP
-          "$env:RUNNER_TEMP\$llvmName\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          llvm_version="20250319"
+          llvm_name="llvm-mingw-${llvm_version}-ucrt-ubuntu-20.04-x86_64"
+          curl -fsSL "https://github.com/mstorsjo/llvm-mingw/releases/download/${llvm_version}/${llvm_name}.tar.xz" \
+            -o "$RUNNER_TEMP/llvm-mingw.tar.xz"
+          tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$llvm_name/bin" >> "$GITHUB_PATH"
 
-          $upxVersion = "5.1.1"
-          $upxName = "upx-$upxVersion-win64"
-          $upxArchive = Join-Path $env:RUNNER_TEMP "upx.zip"
-          Invoke-WebRequest "https://github.com/upx/upx/releases/download/v$upxVersion/$upxName.zip" -OutFile $upxArchive
-          Expand-Archive $upxArchive -DestinationPath $env:RUNNER_TEMP
-          "$env:RUNNER_TEMP\$upxName" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          upx_version="5.1.1"
+          upx_name="upx-${upx_version}-amd64_linux"
+          curl -fsSL "https://github.com/upx/upx/releases/download/v${upx_version}/${upx_name}.tar.xz" \
+            -o "$RUNNER_TEMP/upx.tar.xz"
+          tar -xJf "$RUNNER_TEMP/upx.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$upx_name" >> "$GITHUB_PATH"
 
       - name: Build patches DLL
         run: |
-          $buildDir = Join-Path $env:RUNNER_TEMP "patches-build"
-          New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
-          $cSources = @(
+          build_dir="$RUNNER_TEMP/patches-build"
+          mkdir -p "$build_dir"
+          c_sources=(
             "external/minhook/src/buffer.c"
             "external/minhook/src/hook.c"
             "external/minhook/src/trampoline.c"
             "external/minhook/src/hde/hde32.c"
             "external/minhook/src/hde/hde64.c"
           )
-          $objects = foreach ($source in $cSources) {
-            $object = Join-Path $buildDir ([IO.Path]::GetFileNameWithoutExtension($source) + ".o")
-            clang -c $source -o $object -Oz -flto -DNDEBUG -Iexternal/minhook/include
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $object
-          }
-          $cppSources = @(
+          objects=()
+          for source in "${c_sources[@]}"; do
+            object="$build_dir/$(basename "${source%.*}").o"
+            x86_64-w64-mingw32-clang -c "$source" -o "$object" -Oz -flto -DNDEBUG -Iexternal/minhook/include
+            objects+=("$object")
+          done
+          cpp_sources=(
             "patches/dllmain.cpp"
             "patches/appticket.cpp"
             "patches/bloggedon.cpp"
@@ -121,14 +124,19 @@ jobs:
             "patches/network.cpp"
             "patches/logger.cpp"
           )
-          clang++ -shared @cppSources @objects -o "$buildDir/patches.dll" `
-            -Iexternal/minhook/include -DNDEBUG -Oz -municode -Wno-deprecated `
-            -ffunction-sections -fdata-sections -flto -fvisibility=hidden `
-            -fno-unwind-tables -fno-asynchronous-unwind-tables `
-            -static -fuse-ld=lld `
-            "-Wl,--gc-sections,--icf=all,--strip-all,--build-id=none,--exclude-all-symbols" `
+          x86_64-w64-mingw32-clang++ -shared "${cpp_sources[@]}" "${objects[@]}" -o "$build_dir/patches.dll" \
+            -Iexternal/minhook/include -DNDEBUG -Oz -municode -Wno-deprecated \
+            -ffunction-sections -fdata-sections -flto -fvisibility=hidden \
+            -fno-unwind-tables -fno-asynchronous-unwind-tables \
+            -static -fuse-ld=lld \
+            "-Wl,--gc-sections,--icf=all,--strip-all,--build-id=none,--exclude-all-symbols" \
             -lwinhttp -lws2_32
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build loader DLL
+        run: |
+          x86_64-w64-mingw32-clang++ -shared loader/dllmain.cpp loader/winmm.def \
+            -o "$RUNNER_TEMP/patches-build/winmm.dll" \
+            -Oz -static -fuse-ld=lld
 
       - name: Build server DLL
         working-directory: server
@@ -136,25 +144,27 @@ jobs:
           CGO_ENABLED: "1"
           GOOS: windows
           GOARCH: amd64
-          CC: clang
-          CXX: clang++
-        run: go build -buildmode=c-shared -trimpath -ldflags="-s -w" -o "$env:RUNNER_TEMP/patches-build/server.dll" .
+          CC: x86_64-w64-mingw32-clang
+          CXX: x86_64-w64-mingw32-clang++
+        run: go build -buildmode=c-shared -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/patches-build/server.dll" .
 
       - name: Pack DLLs
-        run: upx --best --lzma "$env:RUNNER_TEMP/patches-build/patches.dll" "$env:RUNNER_TEMP/patches-build/server.dll"
+        run: upx --best --lzma "$RUNNER_TEMP/patches-build/patches.dll" "$RUNNER_TEMP/patches-build/server.dll"
 
       - name: Package server images
         run: |
-          $source = ".ci-server-data/images"
-          if (!(Test-Path $source -PathType Container)) {
-            throw "The server data repository has no images directory."
-          }
-          if (!(Get-ChildItem $source -Recurse -File | Select-Object -First 1)) {
-            throw "The server data repository images directory is empty."
-          }
-          $destination = Join-Path $env:RUNNER_TEMP "patches-build/data/blobs/images"
-          New-Item -ItemType Directory -Force -Path $destination | Out-Null
-          Get-ChildItem $source -Force | Copy-Item -Destination $destination -Recurse -Force
+          source=".ci-server-data/images"
+          if [[ ! -d "$source" ]]; then
+            echo "The server data repository has no images directory." >&2
+            exit 1
+          fi
+          if ! find "$source" -type f -print -quit | grep -q .; then
+            echo "The server data repository images directory is empty." >&2
+            exit 1
+          fi
+          destination="$RUNNER_TEMP/patches-build/data/blobs/images"
+          mkdir -p "$destination"
+          cp -a "$source/." "$destination/"
 
       - name: Upload DLLs
         uses: actions/upload-artifact@v4
@@ -163,6 +173,7 @@ jobs:
           path: |
             ${{ runner.temp }}/patches-build/patches.dll
             ${{ runner.temp }}/patches-build/server.dll
+            ${{ runner.temp }}/patches-build/winmm.dll
           if-no-files-found: error
 
       - name: Upload images
@@ -180,7 +191,7 @@ jobs:
       (github.event_name == 'push' &&
       (github.ref_type == 'tag' ||
        github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
@@ -190,6 +201,9 @@ jobs:
           name: windows-x64
           path: release
 
+      - name: Add loader DLL list
+        run: printf '007FirstLight.exe\nserver.dll\npatches.dll\n' > release/dll_list.txt
+
       - name: Download images
         uses: actions/download-artifact@v4
         with:
@@ -197,12 +211,22 @@ jobs:
           path: image-release/data
 
       - name: Package DLLs
-        shell: pwsh
-        run: Compress-Archive -Path release/*.dll -DestinationPath windows-x64.zip
+        run: (cd release && zip -q -r ../windows-x64.zip .)
 
       - name: Package images
-        shell: pwsh
-        run: Compress-Archive -Path image-release/data -DestinationPath images.zip
+        run: (cd image-release && zip -q -r ../images.zip data)
+
+      - name: Get commit message
+        id: commit-message
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: commit } = await github.rest.repos.getCommit({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: context.sha
+            });
+            core.setOutput("message", commit.commit.message);
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
@@ -212,6 +236,9 @@ jobs:
           name: ${{ github.ref_type == 'tag' && github.ref_name || format('Build {0}', github.run_number) }}
           generate_release_notes: true
           body: |
+            Commit message:
+            ${{ steps.commit-message.outputs.message }}
+
             Server data: SouNobbao/congenial-spoon@${{ needs.check-data.outputs.sha }}
             <!-- server-data-sha: ${{ needs.check-data.outputs.sha }} -->
           files: |

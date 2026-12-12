@@ -59,6 +59,19 @@ func HandleMenuContent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
+func HandleMenuContentV2(w http.ResponseWriter, r *http.Request) {
+	log.Printf("[Server] Services: %s", r.URL.Path)
+	uuid := getUserUUID(r)
+	if uuid == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	menu := db.MenuCatalogV2()
+	menu.MissionProgressions = db.GetMissionProgressions(uuid)
+	out, _ := json.Marshal(menu)
+	writeJSON(w, out)
+}
+
 // IOI account entitlements, captured from a real account. The game holds no
 // list of these (none of them appears in the executable), so there is no way to
 // enumerate more; it treats them as opaque IDs.

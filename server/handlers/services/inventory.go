@@ -73,6 +73,7 @@ func HandleAcquireUnlockable(w http.ResponseWriter, r *http.Request) {
 			itemType := unlockableType(itemID)
 			if grantUnlockable(uuid, itemID, itemType, int(req.PriceAmount)) {
 				markUnlockableOwned(uuid, itemID)
+				grantLinkedUnlocks(uuid, itemID)
 			}
 			writeJSON(w, []byte(`{}`))
 			return
@@ -113,6 +114,26 @@ func grantUnlockable(uuid, itemID, itemType string, cost int) bool {
 }
 
 // markUnlockableOwned flips the matching unlockable's State to 1 (owned).
+// Some store entries only point at the real item through Unlocks (the store's
+// Forest Operative unlocks the outfit), so buying one must grant those too.
+func grantLinkedUnlocks(uuid, itemID string) {
+	owned := map[string]bool{}
+	for _, it := range db.GetInventoryResponse(uuid).UnlockableItems {
+		owned[it.Id] = true
+	}
+	for _, u := range db.UnlockableCatalog() {
+		if u.UnlockableState.Id != itemID {
+			continue
+		}
+		for _, v := range u.Unlocks {
+			if id, ok := v.(string); ok && !owned[id] {
+				grantUnlockable(uuid, id, unlockableType(id), 0)
+				markUnlockableOwned(uuid, id)
+			}
+		}
+	}
+}
+
 func markUnlockableOwned(uuid, itemID string) {
 	db.SetUnlockableState(uuid, itemID, 1)
 	log.Printf("[Server] Marked %s as State:1 in unlockables for %s", itemID, uuid)

@@ -12,9 +12,10 @@ import (
 )
 
 var (
-	isConsoleMode   = false
-	isRecordMode    = false
-	isUnlockAllMode = false
+	isConsoleMode     = false
+	isRecordMode      = false
+	isUnlockAllMode   = false
+	isPassthroughMode = false
 )
 
 func getServerIniPath() string {
@@ -32,12 +33,11 @@ func initConfig() {
 		isConsoleMode = strings.Contains(content, "console=true")
 		isRecordMode = strings.Contains(content, "record=true")
 		isUnlockAllMode = strings.Contains(content, "unlockall=true")
+		isPassthroughMode = strings.Contains(content, "passthrough=true")
 	} else {
-		_ = os.WriteFile(iniPath, []byte("console=false\nrecord=false\nunlockall=false\n"), 0644)
+		_ = os.WriteFile(iniPath, []byte("console=false\nrecord=false\nunlockall=false\npassthrough=false\n"), 0644)
 	}
 
-	// Expose the unlock-all toggle to the db layer, which applies it when
-	// overlaying the catalog onto each per-user response.
 	db.UnlockAll = isUnlockAllMode
 
 	if isConsoleMode {
@@ -50,7 +50,7 @@ func initConfig() {
 func allocConsole() {
 	kernel32 := syscall.NewLazyDLL("kernel32.dll")
 	getConsoleWindow := kernel32.NewProc("GetConsoleWindow")
-	
+
 	hwnd, _, _ := getConsoleWindow.Call()
 	if hwnd == 0 {
 		allocConsoleProc := kernel32.NewProc("AllocConsole")

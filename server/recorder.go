@@ -11,20 +11,23 @@ import (
 )
 
 type recordedReq struct {
-	Path         string      `json:"path"`
-	StatusCode   int         `json:"status_code"`
-	GameState    interface{} `json:"game_state"`
-	ServerReturn interface{} `json:"server_return"`
+	Path            string      `json:"path"`
+	StatusCode      int         `json:"status_code"`
+	RequestHeaders  http.Header `json:"request_headers"`
+	ResponseHeaders http.Header `json:"response_headers"`
+	GameState       interface{} `json:"game_state"`
+	ServerReturn    interface{} `json:"server_return"`
 }
 
-func saveRecording(r *http.Request, reqBody []byte, statusCode int, resBody []byte) {
+func saveRecording(r *http.Request, reqBody []byte, statusCode int, resHeader http.Header, resBody []byte) {
 	if !isRecordMode {
 		return
 	}
 
 	_ = os.MkdirAll("recordings", 0755)
 
-	t := time.Now().UTC().Format("2006-01-02-15-04-05-000")
+	// Go only formats fractional seconds after a "." or ",".
+	t := strings.ReplaceAll(time.Now().UTC().Format("2006-01-02-15-04-05.000"), ".", "-")
 	safePath := strings.ReplaceAll(strings.ReplaceAll(r.URL.Path, "/", "_"), ".", "_")
 	if safePath == "" {
 		safePath = "_"
@@ -33,8 +36,10 @@ func saveRecording(r *http.Request, reqBody []byte, statusCode int, resBody []by
 	outPath := filepath.Join("recordings", filename)
 
 	rec := recordedReq{
-		Path:       r.URL.Path,
-		StatusCode: statusCode,
+		Path:            r.URL.Path,
+		StatusCode:      statusCode,
+		RequestHeaders:  r.Header.Clone(),
+		ResponseHeaders: resHeader,
 	}
 
 	if len(reqBody) > 0 {

@@ -2,11 +2,33 @@
 #include "network.h"
 #include <windows.h>
 
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <iterator>
+#include <string>
+
 extern void InitAppTicketHook();
+
+// Same file and matching rule as server/config.go.
+static bool IsPassthrough() {
+	char path[MAX_PATH] = {};
+	DWORD len = GetModuleFileNameA(nullptr, path, MAX_PATH);
+	if (len == 0 || len >= MAX_PATH) return false;
+	std::string ini(path, len);
+	ini.resize(ini.find_last_of("\\/") + 1);
+
+	std::ifstream file(ini + "server.ini");
+	std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	std::transform(content.begin(), content.end(), content.begin(),
+				   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return content.find("passthrough=true") != std::string::npos;
+}
 
 void Run() {
 	HookNetwork();
-	InitAppTicketHook();
+	// The real server must see the real Steam account and DLC.
+	if (!IsPassthrough()) InitAppTicketHook();
 }
 
 extern "C" BOOL WINAPI DllMain(HINSTANCE hinstance, DWORD reason, LPVOID lpvReserved) {

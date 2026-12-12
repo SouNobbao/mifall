@@ -48,8 +48,8 @@ func HandleGetForPlay(w http.ResponseWriter, r *http.Request) {
 				resp.Dynamic.Progression.Hub.Previous = structs.HubSnapshot{Intel: old.Intel, Rank: old.Level, Level: old.Level}
 				resp.Dynamic.SessionResult = last
 			}
-		} else if current, max, ok := db.EscalationTier(userUUID, req.MissionId); ok {
-			resp.Dynamic.Progression.Group = &structs.TierProgression{CurrentTier: current, MaxTier: max}
+		} else if _, unlocked, max, ok := db.EscalationTier(userUUID, req.MissionId); ok {
+			resp.Dynamic.Progression.Group = &structs.TierProgression{CurrentTier: unlocked, MaxTier: max}
 		}
 	}
 
@@ -116,7 +116,7 @@ func HandleStopSession(w http.ResponseWriter, r *http.Request) {
 			rewardIntel += extraIntel
 			log.Printf("[Server] Auto-completed %d earlier tier(s) for %s: +%d XP, +%d Intel", len(autoTiers), uuid, extraXp, extraIntel)
 		}
-		if t, _, ok := db.EscalationTier(uuid, missionID); ok {
+		if t, _, _, ok := db.EscalationTier(uuid, missionID); ok {
 			tier = t
 		}
 	}

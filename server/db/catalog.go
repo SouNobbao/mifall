@@ -21,9 +21,10 @@ var (
 	unlockableCatalogData []structs.Unlockable
 	baselineInvOnce       sync.Once
 	baselineInvItems      []structs.InventoryItem
-	baselineIntel         = 1000
 	menuCatalogOnce       sync.Once
 	menuCatalogData       structs.GetMenuContentResponse
+	menuCatalogV2Once     sync.Once
+	menuCatalogV2Data     structs.GetMenuContentV2Response
 	missionIndex          map[string]structs.Mission
 	hubTemplateOnce       sync.Once
 	hubTemplateData       structs.GetForPlayResponse
@@ -89,9 +90,6 @@ func ChallengeByID(id string) (structs.Challenge, bool) {
 	return structs.Challenge{}, false
 }
 
-// MenuCatalog returns the cached mission catalog (menucontent.json) with its
-// MissionProgressions emptied: those are per-player and filled by the caller.
-// Callers must not mutate the shared slices.
 func MenuCatalog() structs.GetMenuContentResponse {
 	menuCatalogOnce.Do(func() {
 		if b, err := DataFile("menucontent.json"); err == nil {
@@ -100,17 +98,34 @@ func MenuCatalog() structs.GetMenuContentResponse {
 			}
 		}
 		menuCatalogData.MissionProgressions = nil
-		missionIndex = make(map[string]structs.Mission, len(menuCatalogData.Missions))
-		for _, m := range menuCatalogData.Missions {
-			missionIndex[m.Id] = m
-		}
+		menuCatalogData.PlayerLevels.XpThresholds = XpThresholds()
 	})
 	return menuCatalogData
 }
 
+func MenuCatalogV2() structs.GetMenuContentV2Response {
+	menuCatalogV2Once.Do(func() {
+		if b, err := DataFile("menucontent_v2.json"); err == nil {
+			if err := json.Unmarshal(b, &menuCatalogV2Data); err != nil {
+				log.Printf("[Server DB] menucontent_v2.json does not match the mission schema: %v", err)
+			}
+		}
+		menuCatalogV2Data.MissionProgressions = nil
+		missionIndex = make(map[string]structs.Mission, len(menuCatalogV2Data.Missions))
+		for i := range menuCatalogV2Data.Missions {
+			m := &menuCatalogV2Data.Missions[i]
+			m.Mission.Gameplay.Entitlements = []interface{}{}
+			m.PlatformEntitlements = []string{}
+			m.IoiAccountEntitlements = []string{}
+			missionIndex[m.Mission.Id] = m.Mission
+		}
+	})
+	return menuCatalogV2Data
+}
+
 // MissionByID returns a mission definition from the catalog.
 func MissionByID(id string) (structs.Mission, bool) {
-	MenuCatalog()
+	MenuCatalogV2()
 	m, ok := missionIndex[id]
 	return m, ok
 }
@@ -143,13 +158,10 @@ func loadBaselineInventory() {
 			var inv structs.InventoryResponse
 			if json.Unmarshal(b, &inv) == nil {
 				baselineInvItems = inv.UnlockableItems
-				baselineIntel = inv.Wallet.Currency.Intel
 			}
 		}
 	})
 }
-
-// ---- Challenges ----
 
 type challengeStateRow struct {
 	completionState int
@@ -161,7 +173,7 @@ type challengeStateRow struct {
 func challengeStateRows(uuid string) map[string]challengeStateRow {
 	out := map[string]challengeStateRow{}
 	rows, err := DB.Query(
-		"SELECT challenge_id, completion_state, progress_current, progress_max, newly_completed FROM user_challenges WHERE uuid = ?",
+		"SELECT challenge_id, completion_state, progress_current, progress_max, newly_completed\nFROM user_challenges WHERE uuid = ?",
 		uuid,
 	)
 	if err != nil {
@@ -176,6 +188,9 @@ func challengeStateRows(uuid string) map[string]challengeStateRow {
 			st.newlyCompleted = newly != 0
 			out[id] = st
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return out
 	}
 	return out
 }
@@ -273,9 +288,14 @@ func ClearNewlyCompletedChallenges(uuid string) {
 
 // ---- Unlockables ----
 
+// unlockableStateRows counts anything in the player's inventory as owned, so the
+// store never sells an item they already have.
 func unlockableStateRows(uuid string) map[string]int {
 	out := map[string]int{}
-	rows, err := DB.Query("SELECT unlockable_id, state FROM user_unlockables WHERE uuid = ?", uuid)
+	rows, err := DB.Query(`
+		SELECT unlockable_id, state FROM user_unlockables WHERE uuid = ?
+		UNION SELECT item_id, 1 FROM user_inventory_items WHERE uuid = ?
+	`, uuid, uuid)
 	if err != nil {
 		return out
 	}
@@ -284,10 +304,28 @@ func unlockableStateRows(uuid string) map[string]int {
 		var id string
 		var state int
 		if rows.Scan(&id, &state) == nil {
-			out[id] = state
+			out[id] = max(out[id], state)
 		}
 	}
+
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		logErr("unlockable state rows", uuid, err)
+		return nil
+	}
+
 	return out
+}
+
+// ownsAll reports whether every item a store copy unlocks is already owned, so
+// the copy shows as claimed instead of being sold again.
+func ownsAll(states map[string]int, ids []interface{}) bool {
+	for _, v := range ids {
+		if id, ok := v.(string); !ok || states[id] == 0 {
+			return false
+		}
+	}
+	return len(ids) > 0
 }
 
 // PlayerUnlockables returns the unlockable catalog with per-user state overlaid.
@@ -302,6 +340,9 @@ func PlayerUnlockables(uuid string) []structs.Unlockable {
 	for i := range out {
 		if state, ok := states[out[i].UnlockableState.Id]; ok {
 			out[i].UnlockableState.State = state
+		}
+		if out[i].IntelShop && ownsAll(states, out[i].Unlocks) {
+			out[i].UnlockableState.State = 1
 		}
 	}
 
@@ -358,11 +399,6 @@ func seedBaselineInventory(uuid string) {
 	}
 }
 
-// EnsureBaselineInventory tops up every existing user with any baseline
-// inventory item they are missing. New baseline items (e.g. outfits added to
-// inventory.json after an account was created) are granted to existing accounts
-// on startup without a reset. It is idempotent: items the user already has are
-// left alone, and nothing is ever removed.
 func EnsureBaselineInventory() {
 	loadBaselineInventory()
 	if len(baselineInvItems) == 0 {
@@ -381,6 +417,13 @@ func EnsureBaselineInventory() {
 			uuids = append(uuids, u)
 		}
 	}
+
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		logErr("ensure baseline inventory: list users", "", err)
+		return
+	}
+
 	rows.Close()
 
 	totalAdded, usersAffected := 0, 0
@@ -396,6 +439,12 @@ func EnsureBaselineInventory() {
 				have[id] = true
 			}
 		}
+
+		if err := ir.Err(); err != nil {
+			ir.Close()
+			continue
+		}
+
 		ir.Close()
 
 		var missing []structs.InventoryItem
@@ -452,6 +501,9 @@ func GetInventoryResponse(uuid string) structs.InventoryResponse {
 			it.IsNew = isNew != 0
 			resp.UnlockableItems = append(resp.UnlockableItems, it)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return resp
 	}
 
 	if UnlockAll {
